@@ -1,0 +1,13 @@
+node_modules/
+build/
+.rapp/
+.design/
+.DS_Store
+*.log
+*.rpk
+*.pem
+*.key
+*.der
+.env
+.env.*
+安装二维码.png

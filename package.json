@@ -1,0 +1,32 @@
+{
+  "name": "com.suixin.hermes",
+  "description": "RayNeo iO smart glasses RPK plugin and local macOS bridge service for Hermes Agent",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/KeepDreamHCQ/reyneo-io-plugin-hermes.git"
+  },
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.11.0"
+  },
+  "scripts": {
+    "resources": "rapp resources",
+    "lint": "rapp lint",
+    "check": "rapp check",
+    "build": "rapp build --output build/rayneo-hermes.rpk",
+    "dev": "rapp dev",
+    "test": "node --test test/*.test.mjs",
+    "verify": "rapp verify build/rayneo-hermes.rpk && node --test test/compiled.mjs",
+    "pair": "node mac/manage.mjs pair",
+    "info": "node mac/manage.mjs info",
+    "info:lan": "RAYNEO_ENABLE_LAN=1 node mac/manage.mjs info",
+    "start": "node mac/manage.mjs start",
+    "start:lan": "RAYNEO_ENABLE_LAN=1 RAYNEO_WSS_LAN_ONLY=1 node mac/manage.mjs start",
+    "stop": "node mac/manage.mjs stop"
+  },
+  "devDependencies": {
+    "@rayneo/rapp-pack": "1.0.0"
+  }
+}
