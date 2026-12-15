@@ -1,6 +1,6 @@
 {
   "package": "com.suixin.hermes",
-  "version": "0.10.3+17",
+  "version": "1.0.0+1",
   "name": "@string/app_name",
   "lang": "system",
   "icon": "res/app_icon.svg",
