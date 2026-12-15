@@ -1,6 +1,6 @@
 import { AsyncImage, Button, Column, Env, ForEach, Icon, Image, Row, Scroll, Space, Stack, Text, TextField, UIScene,
-  clipboard, phoneShell, scrollController, state, type DesignTokenOverrides, type ListState, type MediaClient, type Size, type UI } from 'rapp'
-import type { ChatImage, CommandItem, DraftImage, Exchange, HostProfile, MicPreference, PowerMode, VoiceMode } from './assistant.ts'
+  clipboard, phoneShell, scrollController, state, type DesignTokenOverrides, type ListState, type MediaClient, type Size, type State, type UI } from 'rapp'
+import type { ChatImage, CommandItem, DraftImage, Exchange, HostProfile, MicPreference, VoiceMode } from './assistant.ts'
 import { assistant as a } from './session.ts'
 
 const deployRepoUrl = 'https://github.com/KeepDreamHCQ/reyneo-io-plugin-hermes'
@@ -47,7 +47,9 @@ export class PhoneScene extends UIScene {
   private cmdTextWidth = state(231)
   private modalHalf = state(146)
   private deployUrlWidth = state(279)
-  private settingsListHeight = state(220)
+  private switchToggleWidth = state(249)
+  private switchLabelWidth = state(197)
+  private settingsBodyHeight = state(480)
   private connectBtnWidth = state(197)
   private profileInfoWidth = state(251)
   private fieldWidth = state(195)
@@ -62,11 +64,15 @@ export class PhoneScene extends UIScene {
   private pickerOpen = state(false)
   private settingsOpen = state(false)
   private addCommandOpen = state(false)
+  private switchHelpOpen = state(false)
+  private switchHelpTitle = state('')
+  private switchHelpDesc = state('')
   private deployGuideOpen = state(false)
   private deployCopyError = state('')
   private cmdTrigger = state('')
   private cmdContent = state('')
   private cmdError = state('')
+  private returnSettingsAfterHelp = false
   private copyingDeployRepo = false
   private disposed = false
   private pull = 0
@@ -122,12 +128,20 @@ export class PhoneScene extends UIScene {
     this.container.registerSceneCleanup(a.paired.subscribe(paired => {
       if (!paired) this.closeAllModals()
     }))
+    this.container.registerSceneCleanup(this.switchHelpOpen.subscribe(open => {
+      if (!open && this.returnSettingsAfterHelp) {
+        this.returnSettingsAfterHelp = false
+        this.settingsOpen.set(true)
+      }
+    }))
   }
 
   private closeAllModals() {
+    this.returnSettingsAfterHelp = false
     this.pickerOpen.set(false)
     this.settingsOpen.set(false)
     this.addCommandOpen.set(false)
+    this.switchHelpOpen.set(false)
     this.deployGuideOpen.set(false)
     this.deployCopyError.set('')
     this.cmdError.set('')
@@ -150,13 +164,29 @@ export class PhoneScene extends UIScene {
       this.copyingDeployRepo = false
     }
     if (this.disposed || (!a.showConnect.get() && a.paired.get() && !a.closed.get())) return
+    this.returnSettingsAfterHelp = false
     this.pickerOpen.set(false)
     this.settingsOpen.set(false)
     this.addCommandOpen.set(false)
+    this.switchHelpOpen.set(false)
     this.deployGuideOpen.set(true)
   }
 
+  private openSwitchHelp(title: string, desc: string) {
+    this.switchHelpTitle.set(title)
+    this.switchHelpDesc.set(desc)
+    this.returnSettingsAfterHelp = true
+    this.settingsOpen.set(false)
+    this.switchHelpOpen.set(true)
+  }
+
+  private closeSwitchHelp() {
+    this.switchHelpOpen.set(false)
+  }
+
   private openAddCommand() {
+    this.returnSettingsAfterHelp = false
+    this.switchHelpOpen.set(false)
     this.cmdTrigger.set('')
     this.cmdContent.set('')
     this.cmdError.set('')
@@ -203,7 +233,9 @@ export class PhoneScene extends UIScene {
     this.cmdTextWidth.set(panelInner - 72)
     this.modalHalf.set((panelInner - 10) / 2)
     this.deployUrlWidth.set(panelInner - 24)
-    this.settingsListHeight.set(Math.min(200, Math.max(88, size.height - 490)))
+    this.switchToggleWidth.set(panelInner - 54)
+    this.switchLabelWidth.set(panelInner - 106)
+    this.settingsBodyHeight.set(Math.min(520, Math.max(220, size.height - 160)))
     this.connectBtnWidth.set(inside - 106)
     this.profileInfoWidth.set(content - 84)
     this.clarifyFieldWidth.set(content - sendWidth - clarifyGap)
@@ -536,20 +568,49 @@ export class PhoneScene extends UIScene {
     ]).style({ width: this.panelInner })
   }
 
-  private powerOption(mode: PowerMode, label: string): UI {
+  private switchRow(label: string, desc: string, enabled: State<boolean>, onToggle: (next: boolean) => void): UI {
+    return Row({ align: 'center', justify: 'between' }, [
+      Column({}, [
+        enabled.get() ?
+          Row({ align: 'center', justify: 'between' }, [
+            Text({ str: label, maxLines: 1 }).style({ width: this.switchLabelWidth, fontSize: 14, textColor: ink }),
+            Space(6),
+            Stack({ gravity: 'center' }, [
+              Text({ str: '已开' }).style({ fontSize: 12, textColor: accent })
+            ]).style({ width: 46, height: 26, borderRadius: 13, backgroundColor: 0x164438 })
+          ]).style({ width: this.switchToggleWidth, focusable: true }).onClick(() => onToggle(false)) :
+          Row({ align: 'center', justify: 'between' }, [
+            Text({ str: label, maxLines: 1 }).style({ width: this.switchLabelWidth, fontSize: 14, textColor: muted }),
+            Space(6),
+            Stack({ gravity: 'center' }, [
+              Text({ str: '已关' }).style({ fontSize: 12, textColor: muted })
+            ]).style({ width: 46, height: 26, borderRadius: 13, backgroundColor: card })
+          ]).style({ width: this.switchToggleWidth, focusable: true }).onClick(() => onToggle(true))
+      ]).style({ width: this.switchToggleWidth }),
+      Space(6),
+      Stack({ gravity: 'center' }, [
+        Icon({ name: 'help', size: 16, color: muted })
+      ]).style({
+        width: 28, height: 28, borderRadius: 14, backgroundColor: card, focusable: true
+      }).onClick(() => this.openSwitchHelp(label, desc))
+    ]).style({
+      width: this.panelInner,
+      padding: { left: 12, right: 8, top: 7, bottom: 7 },
+      borderRadius: 12,
+      backgroundColor: input
+    })
+  }
+
+  private switchHelpPanel(): UI {
     return Column({}, [
-      a.powerMode.get() === mode ?
-        Button({ label: '● ' + label }).design({ kind: 'secondary' })
-          .style({
-            width: this.modalHalf, height: 38, borderRadius: 12, padding: 0, fontSize: 13,
-            backgroundColor: { normal: 0x164438, focused: 0x164438, disabled: input }, textColor: accent
-          }).onClick(() => a.setPowerMode(mode)) :
-        Button({ label: '○ ' + label }).design({ kind: 'secondary' })
-          .style({
-            width: this.modalHalf, height: 38, borderRadius: 12, padding: 0, fontSize: 13,
-            backgroundColor: { normal: input, focused: input, disabled: input }, textColor: muted
-          }).onClick(() => a.setPowerMode(mode))
-    ]).style({ width: this.modalHalf, height: 38 })
+      Text({ str: this.switchHelpTitle }).style({ width: this.panelInner, fontSize: 17, textColor: ink }),
+      Space(10),
+      Text({ str: this.switchHelpDesc }).style({ width: this.panelInner, fontSize: 14, textColor: muted }),
+      Space(16),
+      Button({ label: '知道了' }).design({ kind: 'primary' })
+        .style({ width: this.panelInner, height: 42, borderRadius: 21, padding: 0, fontSize: 14 })
+        .onClick(() => this.closeSwitchHelp())
+    ]).style({ width: this.panelWidth, padding: 16, borderRadius: 18, backgroundColor: card })
   }
 
   private micOption(pref: MicPreference, label: string): UI {
@@ -577,54 +638,60 @@ export class PhoneScene extends UIScene {
           .onClick(() => this.settingsOpen.set(false))
       ]).style({ width: this.panelInner }),
       Space(12),
-      Text({ str: '语音输入方式' }).style({ width: this.panelInner, fontSize: 13, textColor: muted }),
-      Space(10),
-      this.settingsOption('rayneo', '雷鸟转文字（默认）', '雷鸟识别转成文字后发给 Hermes'),
-      Space(10),
-      this.settingsOption('hermes', '直接发送语音给 Hermes', '录音发给 Hermes 识别，眼镜同步显示文字'),
-      Space(12),
-      Text({ str: '眼镜省电模式' }).style({ width: this.panelInner, fontSize: 13, textColor: muted }),
-      Space(8),
-      Row({ align: 'center' }, [
-        this.powerOption('handsfree', '免提省电'),
-        Space(10),
-        this.powerOption('ultra', '极致省电')
-      ]).style({ width: this.panelInner, height: 38 }),
-      Space(12),
-      Text({ str: '默认麦克风' }).style({ width: this.panelInner, fontSize: 13, textColor: muted }),
-      Space(8),
-      Row({ align: 'center' }, [
-        this.micOption('glasses', '眼镜麦'),
-        Space(10),
-        this.micOption('phone', '手机麦（省电）')
-      ]).style({ width: this.panelInner, height: 38 }),
-      Space(14),
-      Row({ align: 'center', justify: 'between' }, [
-        Text({ str: '语音指令' }).style({ fontSize: 13, textColor: muted }),
-        Row({ align: 'center' }, [
-          a.hasDisabledBuiltins.get() ?
-            Row({ align: 'center' }, [
-              Button({ label: '恢复默认' }).design({ kind: 'quiet' })
-                .style({ width: 64, height: 30, padding: 0, fontSize: 12, textColor: muted })
-                .onClick(() => a.restoreBuiltinCommands()),
-              Space(4)
-            ]) : Space(0),
-          Button({ label: '新增' }).design({ kind: 'secondary' })
-            .style({ width: 56, height: 30, borderRadius: 15, padding: 0, fontSize: 13, textColor: accent })
-            .onClick(() => this.openAddCommand())
-        ])
-      ]).style({ width: this.panelInner }),
-      Space(8),
       Scroll({}, [
-        a.commandItems.get().length ?
-          Column({}, [
-            ForEach(a.commandItems, item => { this.commandRow(item) }, item => item.id)
-          ]).style({ width: this.panelInner }) :
-          Column({ align: 'center' }, [
-            Space(24),
-            Text({ str: '暂无指令，点击「新增」添加' }).style({ fontSize: 13, textColor: muted })
-          ]).style({ width: this.panelInner })
-      ]).style({ width: this.panelInner, height: this.settingsListHeight })
+        Column({}, [
+          Text({ str: '语音输入方式' }).style({ width: this.panelInner, fontSize: 13, textColor: muted }),
+          Space(10),
+          this.settingsOption('rayneo', '雷鸟转文字（默认）', '雷鸟识别转成文字后发给 Hermes'),
+          Space(10),
+          this.settingsOption('hermes', '直接发送语音给 Hermes', '录音发给 Hermes 识别，眼镜同步显示文字'),
+          Space(12),
+          Text({ str: '默认麦克风' }).style({ width: this.panelInner, fontSize: 13, textColor: muted }),
+          Space(8),
+          Row({ align: 'center' }, [
+            this.micOption('glasses', '眼镜麦'),
+            Space(10),
+            this.micOption('phone', '手机麦')
+          ]).style({ width: this.panelInner, height: 38 }),
+          Space(12),
+          Text({ str: '眼镜交互开关' }).style({ width: this.panelInner, fontSize: 13, textColor: muted }),
+          Space(8),
+          this.switchRow('自动开麦', '连接成功、亮屏或答完后自动开麦；关闭则需按旋钮说话。', a.autoListen, next => a.setAutoListen(next)),
+          Space(8),
+          this.switchRow('暂停/断线口令窗口', '语音暂停或断线后保留 60 秒仅听口令；关闭则立即关麦。', a.commandWindow, next => a.setCommandWindow(next)),
+          Space(8),
+          this.switchRow('语音审批「允许」', '眼镜麦遇到审批时限时听取「允许」；关闭则仅在手机处理。', a.voiceApproval, next => a.setVoiceApproval(next)),
+          Space(8),
+          this.switchRow('说话预览上镜', '说话时把临时识别文字同步到眼镜；关闭则仅在手机显示。', a.glassesPreview, next => a.setGlassesPreview(next)),
+          Space(8),
+          this.switchRow('流式回复上镜', '回答时分批把新字刷上眼镜；关闭则等答完再一次显示。', a.glassesStream, next => a.setGlassesStream(next)),
+          Space(14),
+          Row({ align: 'center', justify: 'between' }, [
+            Text({ str: '语音指令' }).style({ fontSize: 13, textColor: muted }),
+            Row({ align: 'center' }, [
+              a.hasDisabledBuiltins.get() ?
+                Row({ align: 'center' }, [
+                  Button({ label: '恢复默认' }).design({ kind: 'quiet' })
+                    .style({ width: 64, height: 30, padding: 0, fontSize: 12, textColor: muted })
+                    .onClick(() => a.restoreBuiltinCommands()),
+                  Space(4)
+                ]) : Space(0),
+              Button({ label: '新增' }).design({ kind: 'secondary' })
+                .style({ width: 56, height: 30, borderRadius: 15, padding: 0, fontSize: 13, textColor: accent })
+                .onClick(() => this.openAddCommand())
+            ])
+          ]).style({ width: this.panelInner }),
+          Space(8),
+          a.commandItems.get().length ?
+            Column({}, [
+              ForEach(a.commandItems, item => { this.commandRow(item) }, item => item.id)
+            ]).style({ width: this.panelInner }) :
+            Column({ align: 'center' }, [
+              Space(24),
+              Text({ str: '暂无指令，点击「新增」添加' }).style({ fontSize: 13, textColor: muted })
+            ]).style({ width: this.panelInner })
+        ]).style({ width: this.panelInner })
+      ]).style({ width: this.panelInner, height: this.settingsBodyHeight })
     ]).style({ width: this.panelWidth, padding: 16, borderRadius: 18, backgroundColor: card })
   }
 
@@ -788,7 +855,7 @@ export class PhoneScene extends UIScene {
       ]).style({width:this.content}),
       Space(18),
       Row({align:'center'},[
-        Image({res:'@app_icon.svg'}).style({width:24,height:24}),
+        Image({res:'@app_icon.png'}).style({width:24,height:24,borderRadius:6}),
         Space(7),
         Text({str:'Hermes'}).style({fontSize:14,textColor:accent})
       ]),
@@ -816,7 +883,7 @@ export class PhoneScene extends UIScene {
       ]).style({width:this.content}),
       Space(18),
       Row({align:'center'},[
-        Image({res:'@app_icon.svg'}).style({width:24,height:24}),
+        Image({res:'@app_icon.png'}).style({width:24,height:24,borderRadius:6}),
         Space(7),
         Text({str:'Hermes'}).style({fontSize:14,textColor:accent})
       ]),
@@ -903,7 +970,7 @@ export class PhoneScene extends UIScene {
           a.noDraft.get() && !a.offerPhone.get() ?
             Column({align:'center'},[
               Space(32),
-              Image({res:'@app_icon.svg'}).style({width:54,height:54}),
+              Image({res:'@app_icon.png'}).style({width:54,height:54,borderRadius:13}),
               Space(14),
               Text({str:'想问 Hermes 什么？'}).style({fontSize:20,textColor:ink}),
               Space(8),
@@ -965,7 +1032,7 @@ export class PhoneScene extends UIScene {
       Column({align:'center'},[
         Space(22),
         Row({align:'center'},[
-          Image({res:'@app_icon.svg'}).style({width:40,height:40}),
+          Image({res:'@app_icon.png'}).style({width:40,height:40,borderRadius:10}),
           Space(10),
           a.canReturnToChat.get() ?
             Text({str:a.status,maxLines:2}).style({width:this.headingWithBack,fontSize:16,textColor:ink}) :
@@ -1037,6 +1104,15 @@ export class PhoneScene extends UIScene {
           exit: { type: 'fade', duration: 120 }
         },
         content: this.addCommandPanel()
+      })
+      .alert({
+        bind: this.switchHelpOpen,
+        dismissOnOutside: true,
+        transition: {
+          enter: { type: 'fade', duration: 150 },
+          exit: { type: 'fade', duration: 120 }
+        },
+        content: this.switchHelpPanel()
       })
       .alert({
         bind: this.deployGuideOpen,

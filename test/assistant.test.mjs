@@ -38,7 +38,7 @@ async function until(predicate) {
   assert.fail('未进入预期状态')
 }
 
-async function setup(t,{paired=true,sources=['glasses','phone'],visible=true,powerTiming}={}) {
+async function setup(t,{paired=true,sources=['glasses','phone'],visible=true,timing}={}) {
   const token='a'.repeat(64)
   const jobs=[]
   const {read,reads,send}=replies()
@@ -72,7 +72,7 @@ async function setup(t,{paired=true,sources=['glasses','phone'],visible=true,pow
     cancel:async()=>{cancelled++}
   })
   for(const k of ['onResult','onState','onError']) asr[k]=cb=>{sets[k]=cb;return ()=>delete sets[k]}
-  const assistant=new Assistant(powerTiming ? { powerTiming } : undefined)
+  const assistant=new Assistant(timing ? { timing } : undefined)
   t.after(()=>{assistant.exit()})
   await assistant.open(visible)
   return {
@@ -428,7 +428,7 @@ test('连续语音翻阅长草稿，临时口令不重置页码',async t=>{
   }
 })
 
-test('语音暂停最多10秒，手动暂停或画面消失立即关麦',async t=>{
+test('语音暂停最多60秒，手动暂停或画面消失立即关麦',async t=>{
   const {a,jobs,finish,cancelled}=await setup(t)
   await until(()=>jobs.length===1)
   t.mock.timers.enable({apis:['setTimeout']})
@@ -437,6 +437,10 @@ test('语音暂停最多10秒，手动暂停或画面消失立即关麦',async t
   assert.equal(a.primaryLabel.get(),'继续')
   assert.equal(jobs.length,2)
   t.mock.timers.tick(10000)
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(cancelled(),0)
+  assert.equal(a.listening.get(),true)
+  t.mock.timers.tick(50000)
   await new Promise(resolve=>setImmediate(resolve))
   assert.equal(cancelled(),1)
   assert.equal(a.status.get(),'已暂停')
@@ -824,7 +828,7 @@ test('仅听口令时提示可说继续，手动暂停或口令超时后明确�
   await new Promise(resolve=>setImmediate(resolve))
   assert.equal(a.primaryLabel.get(),'继续')
   assert.match(a.tip.get(),/说.*继续/)
-  t.mock.timers.tick(10000)
+  t.mock.timers.tick(60000)
   await new Promise(resolve=>setImmediate(resolve))
   assert.equal(a.status.get(),'已暂停')
   assert.match(a.tip.get(),/已关麦.*按.*继续/)
@@ -836,7 +840,7 @@ test('仅听口令时提示可说继续，手动暂停或口令超时后明确�
   assert.match(a.tip.get(),/已关麦.*按.*继续/)
 })
 
-test('非流式宿主无 completed 时，语音暂停第8秒主动 finish 取「继续」恢复听写，保留10秒取消且不影响正常听写',async t=>{
+test('非流式宿主无 completed 时，语音暂停第58秒主动 finish 取「继续」恢复听写，保留60秒取消且不影响正常听写',async t=>{
   const {a,jobs,finish,cancelled}=await setup(t)
   await until(()=>jobs.length===1)
   t.mock.timers.enable({apis:['setTimeout']})
@@ -846,7 +850,7 @@ test('非流式宿主无 completed 时，语音暂停第8秒主动 finish 取「
     finishCalls++
     return {...jobs.at(-1),text:'继续'}
   }
-  t.mock.timers.tick(9000)
+  t.mock.timers.tick(59000)
   await new Promise(resolve=>setImmediate(resolve))
   assert.equal(finishCalls,0)
   asr.finish=baseFinish
@@ -858,7 +862,7 @@ test('非流式宿主无 completed 时，语音暂停第8秒主动 finish 取「
     finishCalls++
     return {...jobs.at(-1),text:'继续'}
   }
-  t.mock.timers.tick(8000)
+  t.mock.timers.tick(58000)
   await new Promise(resolve=>setImmediate(resolve))
   await new Promise(resolve=>setImmediate(resolve))
   assert.equal(finishCalls,1)
@@ -869,7 +873,7 @@ test('非流式宿主无 completed 时，语音暂停第8秒主动 finish 取「
   await new Promise(resolve=>setImmediate(resolve))
   assert.equal(jobs.length,4)
   asr.finish=()=>new Promise(()=>{})
-  t.mock.timers.tick(8000)
+  t.mock.timers.tick(58000)
   await new Promise(resolve=>setImmediate(resolve))
   t.mock.timers.tick(2000)
   await new Promise(resolve=>setImmediate(resolve))
@@ -2199,49 +2203,71 @@ test('alreadyStreamed 去重：剥离已流式输出的阶段文本并恢复极�
   assert.equal(a.progress.get(),'')
 })
 
-test('约180秒无新进展按真实等待时长定期中文提醒，不因重复状态而沉默，有新进展重置，停止与结束清理',async t=>{
-  const {a,reads,send}=await setup(t,{visible:false})
+test('长时间无新进展保持静默不提醒：无真实进展与已有真实进度过多个周期均不被定时文字替换，后续正常更新与终稿正常',async t=>{
+  const {a,reads,send}=await setup(t,{visible:true})
+  a.primary()
   t.mock.timers.enable({apis:['setTimeout','Date']})
   a.typed.set('跑全量构建')
   a.sendText()
   await until(()=>reads.length===1)
+  assert.equal(a.compactThinking.get(),true)
   assert.equal(a.progress.get(),'')
   assert.equal(a.compactText.get(),'思考中…')
 
-  // 1) 120秒时收到重复 activity 状态，不能重置 180 秒计时导致沉默
+  // 1) 无真实进展经过多个 180 秒周期，手机与眼镜均保持静默不弹等待提醒
+  for (let i=0;i<3;i++) {
+    t.mock.timers.tick(180000)
+    await new Promise(resolve=>setImmediate(resolve))
+    assert.equal(a.progress.get(),'')
+    assert.equal(a.compactText.get(),'思考中…')
+    assert.equal(a.compactThinking.get(),true)
+  }
+
+  // 2) 已有 activity 兜底进度经过多个周期（含重复状态），不被定时文字替换
   await send({kind:'activity',text:'正在执行命令',seq:1})
+  assert.equal(a.progress.get(),'正在执行命令')
+  assert.equal(a.compactText.get(),'正在执行命令')
   t.mock.timers.tick(90000)
   await send({kind:'activity',text:'正在执行命令',seq:2})
   t.mock.timers.tick(90000)
   await new Promise(resolve=>setImmediate(resolve))
-  assert.match(a.progress.get(),/3\s*分钟/)
-  assert.match(a.compactText.get(),/3\s*分钟/)
-
-  // 2) 再过 180 秒（共 6 分钟）定期继续提醒
-  t.mock.timers.tick(180000)
+  assert.equal(a.progress.get(),'正在执行命令')
+  assert.equal(a.compactText.get(),'正在执行命令')
+  t.mock.timers.tick(360000)
   await new Promise(resolve=>setImmediate(resolve))
-  assert.match(a.progress.get(),/6\s*分钟/)
-  assert.match(a.compactText.get(),/6\s*分钟/)
+  assert.equal(a.progress.get(),'正在执行命令')
+  assert.equal(a.compactText.get(),'正在执行命令')
 
-  // 3) 收到新的有效 interim 后清除旧提醒并重置计时
+  // 3) 已有 interim 真实阶段经过多个周期，不被定时文字替换或追加等待时长
   await send({kind:'interim',text:'编译已完成，正在运行测试',alreadyStreamed:false,seq:3})
   assert.equal(a.progress.get(),'编译已完成，正在运行测试')
-  assert.doesNotMatch(a.progress.get(),/分钟/)
-  t.mock.timers.tick(179000)
+  assert.equal(a.compactText.get(),'编译已完成，正在运行测试')
+  t.mock.timers.tick(180000)
   await new Promise(resolve=>setImmediate(resolve))
-  assert.doesNotMatch(a.progress.get(),/分钟/)
-  t.mock.timers.tick(1000)
+  assert.equal(a.progress.get(),'编译已完成，正在运行测试')
+  assert.equal(a.compactText.get(),'编译已完成，正在运行测试')
+  t.mock.timers.tick(360000)
   await new Promise(resolve=>setImmediate(resolve))
-  assert.match(a.progress.get(),/3\s*分钟/)
+  assert.equal(a.progress.get(),'编译已完成，正在运行测试')
+  assert.equal(a.compactText.get(),'编译已完成，正在运行测试')
 
-  // 4) 结束轮次后定时器彻底清理，不再误弹提醒
-  await send({kind:'done',text:'全部通过'})
-  await until(()=>a.answer.get()==='全部通过')
+  // 4) 后续真实阶段、流式正文与最终答复均正常更新
+  await send({kind:'interim',text:'测试全部通过，正在整理结果',alreadyStreamed:false,seq:4})
+  assert.equal(a.progress.get(),'测试全部通过，正在整理结果')
+  assert.equal(a.compactText.get(),'测试全部通过，正在整理结果')
+  await send({kind:'delta',seq:5,text:'构建与测试已全部通过。'})
+  assert.equal(a.answer.get(),'构建与测试已全部通过。')
   assert.equal(a.progress.get(),'')
+  assert.equal(a.compactThinking.get(),false)
+  await send({kind:'done',text:'构建与测试已全部通过，可以发布。'})
+  await until(()=>a.answer.get()==='构建与测试已全部通过，可以发布。')
+  assert.equal(a.progress.get(),'')
+  assert.equal(a.compactText.get(),'思考中…')
   t.mock.timers.tick(360000)
   await new Promise(resolve=>setImmediate(resolve))
   assert.equal(a.progress.get(),'')
   assert.equal(a.compactText.get(),'思考中…')
+  assert.equal(a.answer.get(),'构建与测试已全部通过，可以发布。')
   t.mock.timers.reset()
 })
 
@@ -2406,9 +2432,9 @@ test('眼镜与手机场景绑定：极简阶段居中无按钮、旋钮菜单�
   await until(()=>assistant.answer.get()==='后台巡检完成。')
 })
 
-test('省电显示：三档降亮（1.0 / 0.4 / 最低 0.3 绝不纯黑）、旋钮回亮与阅读/暂停定时降亮', async t => {
+test('自动变暗显示：三档降亮（1.0 / 0.4 / 最低 0.3 绝不纯黑）、旋钮回亮与阅读/暂停定时降亮', async t => {
   const { a, jobs, finish, reads, send } = await setup(t, {
-    powerTiming: {
+    timing: {
       thinkingMinDimMs: 500,
       thinkingBrightGraceMs: 400,
       readDimMs: 600,
@@ -2475,10 +2501,10 @@ test('省电显示：三档降亮（1.0 / 0.4 / 最低 0.3 绝不纯黑）、旋
   t.mock.timers.reset()
 })
 
-test('省电通信：眼镜不可见时冻结 HUD，可见时低频流式刷新、旧页冻结流式与预览节流', async t => {
+test('眼镜通信节流：眼镜不可见时冻结 HUD，可见时低频流式刷新、旧页冻结流式与预览节流', async t => {
   const { a, jobs, finish, interim, reads, send } = await setup(t, {
     visible: false,
-    powerTiming: { previewThrottleMs: 120, streamMinGapMs: 180, streamMaxWaitMs: 320 }
+    timing: { previewThrottleMs: 120, streamMinGapMs: 180, streamMaxWaitMs: 320 }
   })
   // 1) 不可见时手机正常更新 answer，眼镜 HUD 不刷
   const initialHud = a.hud.get()
@@ -2537,7 +2563,7 @@ test('省电通信：眼镜不可见时冻结 HUD，可见时低频流式刷新�
   await until(() => a.primaryLabel.get() === '暂停')
 })
 
-test('省电直发语音与麦偏好：眼镜麦直发不启动并发 RayNeo ASR（仅靠 VAD+Hermes STT 检出发送），默认麦偏好持久化', async t => {
+test('直发语音与麦偏好：眼镜麦直发不启动并发 RayNeo ASR（仅靠 VAD+Hermes STT 检出发送），默认麦偏好持久化', async t => {
   const { a, requests, send } = await setup(t)
   a['audioTiming'] = { noSpeechMs: 600, silenceAfterSpeechMs: 60, minSpeechMs: 40, speechOnsetMs: 40, maxUtteranceMs: 2000 }
   const cap = setupMockAudioCapture()
@@ -2581,9 +2607,9 @@ test('省电直发语音与麦偏好：眼镜麦直发不启动并发 RayNeo ASR
   assert.equal(restored.source.get(), '手机麦克风')
 })
 
-test('省电收尾：答完1次静默快停关麦、审批语音有界超时/2次静默关闭、闲置及退出断局域网 WSS', async t => {
+test('会话收尾与断连：答完1次静默快停关麦、审批语音有界超时/2次静默关闭、闲置及退出断局域网 WSS', async t => {
   const { a, jobs, finish, quiet, reads, send } = await setup(t, {
-    powerTiming: { approvalCommandMs: 400, idleDisconnectMs: 300 }
+    timing: { approvalCommandMs: 400, idleDisconnectMs: 300 }
   })
   await until(() => jobs.length === 1)
 
@@ -2645,63 +2671,179 @@ test('省电收尾：答完1次静默快停关麦、审批语音有界超时/2�
   assert.ok(wsCloses >= 2, '退出会话应立即断开局域网 WSS')
 })
 
-test('极致省电模式（ultra）：连接/答完不自动开麦、思考更快降到30%、流式不刷镜完稿上镜、审批/暂停不开麦且持久化', async t => {
-  const { a, jobs, finish, interim, reads, send } = await setup(t, {
-    powerTiming: { ultraThinkingMinDimMs: 120 }
-  })
+test('移除旧 powerMode 配置：启动自动忽略并清理旧键，5 个独立开关默认全开并可独立持久化恢复', async t => {
+  const { a, jobs } = await setup(t)
   await until(() => jobs.length === 1)
-  a.setPowerMode('ultra')
-  assert.equal(a.powerMode.get(), 'ultra')
-  assert.equal(mock.data.get('powerMode'), 'ultra')
+  assert.equal(a.autoListen.get(), true)
+  assert.equal(a.commandWindow.get(), true)
+  assert.equal(a.voiceApproval.get(), true)
+  assert.equal(a.glassesPreview.get(), true)
+  assert.equal(a.glassesStream.get(), true)
 
-  // 1) 重启新实例恢复 ultra：连接后绝不自动开麦
+  // 预置旧版 powerMode='ultra'：重启加载时应直接忽略并清理，保持 5 个开关默认全开且连接自动开麦
+  mock.data.set('powerMode', 'ultra')
+  mock.data.delete('glassesSwitches')
+  const jobsBeforeClean = jobs.length
+  const clean = new Assistant()
+  t.after(() => clean.exit())
+  await clean.open(true)
+  assert.equal(mock.data.has('powerMode'), false, '启动时应清理废弃的 powerMode 键')
+  assert.equal(clean.autoListen.get(), true)
+  assert.equal(clean.commandWindow.get(), true)
+  assert.equal(clean.voiceApproval.get(), true)
+  assert.equal(clean.glassesPreview.get(), true)
+  assert.equal(clean.glassesStream.get(), true)
+  await until(() => jobs.length === jobsBeforeClean + 1)
+
+  // 仅关闭其中两个开关，验证持久化与新实例恢复
+  clean.setAutoListen(false)
+  clean.setGlassesStream(false)
+  assert.deepEqual(mock.data.get('glassesSwitches'), {
+    version: 1,
+    autoListen: false,
+    commandWindow: true,
+    voiceApproval: true,
+    glassesPreview: true,
+    glassesStream: false
+  })
+
   const jobsBeforeReload = jobs.length
-  const u = new Assistant({ powerTiming: { ultraThinkingMinDimMs: 120 } })
-  t.after(() => u.exit())
-  await u.open(true)
-  assert.equal(u.powerMode.get(), 'ultra')
-  assert.equal(u.connected.get(), true)
-  assert.equal(u.primaryLabel.get(), '继续')
-  assert.equal(u.listening.get(), false)
+  const restored = new Assistant()
+  t.after(() => restored.exit())
+  await restored.open(true)
+  assert.equal(restored.autoListen.get(), false)
+  assert.equal(restored.commandWindow.get(), true)
+  assert.equal(restored.voiceApproval.get(), true)
+  assert.equal(restored.glassesPreview.get(), true)
+  assert.equal(restored.glassesStream.get(), false)
+  assert.equal(restored.connected.get(), true)
+  assert.equal(restored.primaryLabel.get(), '继续', '关闭自动开麦时连接后不应自动开麦')
+  assert.equal(restored.listening.get(), false)
   assert.equal(jobs.length, jobsBeforeReload)
+})
 
-  // 2) 手动开麦说话：不往眼镜推 interim 预览；说「暂停」直接关麦不启 10 秒口令窗口
-  u.primary()
-  await until(() => jobs.length === jobsBeforeReload + 1)
-  const hudBeforeInterim = u.hud.get()
-  interim('极致模式临时字')
-  assert.equal(u.draft.get(), '极致模式临时字')
-  assert.equal(u.hud.get(), hudBeforeInterim, 'ultra 模式不应向眼镜推送临时识别预览')
+test('5 个独立开关互不干扰、支持运行中即时生效且不影响固定自动变暗规则', async t => {
+  const { a, jobs, finish, interim, reads, send } = await setup(t, {
+    visible: false,
+    timing: { thinkingMinDimMs: 120, previewThrottleMs: 0, streamMinGapMs: 0, streamMaxWaitMs: 40 }
+  })
+
+  // 1) 仅关闭 autoListen：不可见等待态切回可见不自动开麦（且不卡死在等眼镜态），答完不自动开麦，但其余 4 个开关仍正常生效
+  a.setAutoListen(false)
+  a.visibility(true)
+  assert.equal(a.primaryLabel.get(), '继续', '关闭自动开麦后亮屏应进入可手动操作的暂停态')
+  assert.equal(a.listening.get(), false)
+  assert.equal(jobs.length, 0)
+
+  a.primary()
+  await until(() => jobs.length === 1)
+  interim('预览仍上镜')
+  assert.equal(a.hud.get(), '预览仍上镜', '仅关 autoListen 不应影响说话预览上镜')
+
+  finish('独立开关测试一，发送')
+  await until(() => reads.length === 1 && a.compactThinking.get())
+  await send({ kind: 'delta', seq: 1, text: '流式照常上镜。' })
+  assert.equal(a.hud.get(), '流式照常上镜。', '仅关 autoListen 不应影响流式回复上镜')
+
+  const jobsBeforeAp1 = jobs.length
+  await send({ kind: 'prompt', prompt: { id: 'ind-ap1', generation: 1, form: 'approval', text: '审批一', canApprove: true } })
+  await until(() => jobs.length === jobsBeforeAp1 + 1 && a.listening.get(), '仅关 autoListen 不应影响语音审批监听')
+  await a.respond('deny')
+  await send({ kind: 'done', text: '流式照常上镜。' })
+  await until(() => a.primaryLabel.get() === '继续' && !a.listening.get())
+
+  // 2) 仅关闭 commandWindow：运行中立即关闭暂停口令窗口，且后续语音暂停直接关麦，但语音审批仍正常开启
+  const startNextJob = async trigger => {
+    const before = jobs.length
+    await trigger()
+    await until(() => jobs.length === before + 1)
+  }
+  a.setAutoListen(true)
+  await startNextJob(() => a.primary())
+  await startNextJob(() => finish('暂停'))
+  assert.equal(a.listening.get(), true)
+  a.setCommandWindow(false)
+  assert.equal(a.listening.get(), false, '关闭暂停/断线口令窗口应立即停止当前口令监听')
+
+  await startNextJob(() => a.primary())
+  const jobsBeforePauseOff = jobs.length
   finish('暂停')
-  await until(() => u.primaryLabel.get() === '继续' && !u.listening.get())
-  assert.equal(jobs.length, jobsBeforeReload + 1, 'ultra 模式语音暂停不应再开仅口令麦克风')
+  await until(() => a.primaryLabel.get() === '继续' && !a.listening.get())
+  assert.equal(jobs.length, jobsBeforePauseOff, '关闭 commandWindow 后语音暂停不得再开仅口令麦')
 
-  // 3) 再次手动开麦提问：思考态更快降到 30%，流式正文不刷镜，审批不开麦，完稿一次上镜且答完不开麦
-  u.primary()
-  await until(() => jobs.length === jobsBeforeReload + 2)
-  const readsBefore = reads.length
-  finish('极致提问，发送')
-  await until(() => reads.length > readsBefore && u.compactThinking.get())
-  assert.equal(u.glassesOpacity.get(), 0.4)
+  await startNextJob(() => a.primary())
+  const reads2 = reads.length
+  finish('独立开关测试二，发送')
+  await until(() => reads.length > reads2 && a.compactThinking.get())
+  await startNextJob(() => send({ kind: 'prompt', prompt: { id: 'ind-ap2', generation: 1, form: 'approval', text: '审批二', canApprove: true } }))
+  assert.equal(a.listening.get(), true, '关闭 commandWindow 不得影响语音审批')
+
+  // 3) 仅关闭 voiceApproval：运行中立即关闭审批麦并更新镜上提示，重新开启立即恢复审批麦，再关闭后交手机处理
+  a.setCommandWindow(true)
+  a.setVoiceApproval(false)
+  assert.equal(a.listening.get(), false, '关闭 voiceApproval 应立即关闭当前审批麦')
+  assert.equal(a.hudTitle.get(), '审批 · 手机处理')
+  await startNextJob(() => a.setVoiceApproval(true))
+  assert.equal(a.listening.get(), true, '审批中重新开启 voiceApproval 应立即激活审批语音')
+  a.setVoiceApproval(false)
+  assert.equal(a.listening.get(), false)
+  await a.respond('deny')
+  await startNextJob(() => send({ kind: 'done', text: '第二轮完成。' }))
+  assert.equal(a.primaryLabel.get(), '暂停')
+
+  // 确认关闭 voiceApproval 不影响暂停口令窗口
+  await startNextJob(() => finish('暂停'))
+  assert.equal(a.listening.get(), true, '关闭 voiceApproval 不应影响暂停口令窗口')
+  a.setCommandWindow(false)
+
+  // 4) 仅关闭 glassesPreview：interim 只更手机 draft 不刷眼镜，同时验证关闭 glassesStream 时完稿才上镜、思考仍按固定默认规则降亮
+  a.exit()
+  a.setAutoListen(true)
+  a.setGlassesPreview(false)
+  a.setGlassesStream(true)
+  await startNextJob(() => a.primary())
+  const hudBeforePreviewOff = a.hud.get()
+  interim('仅更新手机草稿')
+  assert.equal(a.draft.get(), '仅更新手机草稿')
+  assert.equal(a.hud.get(), hudBeforePreviewOff, '关闭 glassesPreview 不应向眼镜推送临时识别预览')
+
+  const reads3 = reads.length
+  finish('独立开关测试三，发送')
+  await until(() => reads.length > reads3 && a.compactThinking.get())
+  await send({ kind: 'delta', seq: 1, text: '关闭预览时流式仍上镜。' })
+  assert.equal(a.hud.get(), '关闭预览时流式仍上镜。', '关闭 glassesPreview 不应影响流式回复上镜')
+  await startNextJob(() => send({ kind: 'done', text: '关闭预览时流式仍上镜。' }))
+  assert.equal(a.primaryLabel.get(), '暂停')
+
+  // 5) 仅关闭 glassesStream：预览恢复上镜；流式不刷镜但思考态仍沿用既有自动变暗（0.4 -> 0.3）；中途打开立即补刷，再次关闭完稿一次上镜
+  a.exit()
+  a.setGlassesPreview(true)
+  a.setGlassesStream(false)
+  await startNextJob(() => a.primary())
+  interim('预览已恢复上镜')
+  assert.equal(a.hud.get(), '预览已恢复上镜', '关闭 glassesStream 不应影响说话预览上镜')
+
+  const reads4 = reads.length
+  finish('独立开关测试四，发送')
+  await until(() => reads.length > reads4 && a.compactThinking.get())
+  assert.equal(a.glassesOpacity.get(), 0.4)
   await wait(160)
-  assert.equal(u.glassesOpacity.get(), 0.3, 'ultra 思考态应快速降到最低 30%（绝不纯黑）')
+  assert.equal(a.glassesOpacity.get(), 0.3, '关闭全部可选项时自动变暗仍应按固定默认规则降至 0.3')
 
-  await send({ kind: 'delta', seq: 1, text: '很长的流式内容在极致模式下只更新手机端不刷眼镜端，超过一百字也不应唤醒眼镜。'.repeat(2) })
-  assert.ok(u.answer.get().includes('很长的流式内容'))
-  assert.equal(u.compactThinking.get(), true, 'ultra 模式流式期间不应刷新眼镜 HUD')
+  await send({ kind: 'delta', seq: 1, text: '流式关闭期间仅手机更新。'.repeat(4) })
+  assert.ok(a.answer.get().includes('流式关闭期间仅手机更新'))
+  assert.equal(a.compactThinking.get(), true, '关闭 glassesStream 时流式期间不应刷新眼镜 HUD')
 
-  const jobsBeforeAp = jobs.length
-  await send({ kind: 'prompt', prompt: { id: 'u-ap', generation: 1, form: 'approval', text: '极致审批', canApprove: true } })
-  await wait(30)
-  assert.equal(u.listening.get(), false, 'ultra 模式审批到达不得自动开麦')
-  assert.equal(jobs.length, jobsBeforeAp)
-  await u.respond('deny')
-
-  await send({ kind: 'done', text: '极致模式最终答案。' })
-  await until(() => u.hud.get() === '极致模式最终答案。')
-  assert.equal(u.glassesOpacity.get(), 1)
-  assert.equal(u.primaryLabel.get(), '继续', 'ultra 模式答完后不自动开麦')
-  assert.equal(u.listening.get(), false)
+  // 运行中开启流式上镜 -> 立即补刷缓存正文
+  a.setGlassesStream(true)
+  assert.ok(a.hud.get().includes('流式关闭期间仅手机更新'), '中途开启 glassesStream 应立即刷新已收到的流式正文')
+  a.setGlassesStream(false)
+  const hudFrozen = a.hud.get()
+  await send({ kind: 'delta', seq: 2, text: '追加段落。'.repeat(20) })
+  assert.equal(a.hud.get(), hudFrozen, '再次关闭 glassesStream 后新流式增量不应刷镜')
+  await send({ kind: 'done', text: '流式关闭最终完稿。' })
+  await until(() => a.hud.get() === '流式关闭最终完稿。')
+  assert.equal(a.glassesOpacity.get(), 1)
 })
 
 test('媒体冷启动失败或未绑定场景句柄时图片按钮仍可点击：自动重试、forTarget/importFiles 降级与明确错误提示', async t => {

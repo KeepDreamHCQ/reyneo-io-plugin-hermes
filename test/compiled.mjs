@@ -813,23 +813,62 @@ test('签名包入口、双端布局、按钮和绑定',async t=>{
     scenes.phone.onResize({width,height:640})
     render('phone')
     assert.ok(find('设置') && find('语音输入方式') && find('雷鸟转文字（默认）') && find('直接发送语音给 Hermes'))
-    assert.ok(find('眼镜省电模式') && find('● 免提省电') && find('○ 极致省电'))
-    assert.ok(find('默认麦克风') && find('● 眼镜麦') && find('○ 手机麦（省电）'))
+    assert.ok(!find('眼镜省电模式') && !find('● 免提省电') && !find('○ 极致省电') && !find('○ 手机麦（省电）'))
+    assert.ok(find('默认麦克风') && find('● 眼镜麦') && find('○ 手机麦'))
+    assert.ok(find('眼镜交互开关') && find('自动开麦') && find('暂停/断线口令窗口') && find('语音审批「允许」') && find('说话预览上镜') && find('流式回复上镜'))
     assert.ok(find('语音指令') && find('新增') && find('暂停 / 暂停聆听') && find('结束 / 结束对话'))
     for(const f of frames) if(f.layout?.width) assert.ok(get(f.layout.width)<=width,'设置面板打开时节点不应超宽')
   }
   assert.equal(frames.filter(f=>f.kind==='Icon' && f.props?.name==='check').length,1,'默认应只勾选雷鸟转文字')
-  click('○ 极致省电')
+  const helpIcons = () => frames.filter(f=>f.kind==='Icon' && f.props?.name==='help')
+  assert.equal(helpIcons().length,5,'每个独立开关后面都应有 ? 帮助图标')
+  const countText = label => frames.filter(f=>f.kind==='Text' && get(f.props?.str)===label).length
+  assert.equal(countText('已开'),5,'5 个独立开关默认应全部开启')
+  assert.equal(countText('已关'),0)
+
+  // 点击第 1 个与第 5 个开关的 ? 图标：弹出简短介绍且不误切换开关，关闭后返回设置面板
+  helpIcons()[0].parent.click()
+  for (const width of [320,375,760]) {
+    scenes.phone.onResize({width,height:640})
+    render('phone')
+    assert.ok(find('自动开麦') && find('连接成功、亮屏或答完后自动开麦；关闭则需按旋钮说话。') && find('知道了'))
+    for(const f of frames) if(f.layout?.width) assert.ok(get(f.layout.width)<=width,'开关说明弹窗节点不应超宽')
+  }
+  click('知道了')
   render('phone')
-  assert.equal(host.mock.data.get('powerMode'),'ultra','切换省电模式应持久化')
-  assert.ok(find('● 极致省电') && find('○ 免提省电'))
-  click('○ 免提省电')
+  assert.equal(countText('已开'),5,'点击 ? 图标不应误触发开关切换')
+  helpIcons()[4].parent.click()
   render('phone')
-  assert.equal(host.mock.data.get('powerMode'),'handsfree')
-  click('○ 手机麦（省电）')
+  assert.ok(find('流式回复上镜') && find('回答时分批把新字刷上眼镜；关闭则等答完再一次显示。') && find('知道了'))
+  click('知道了')
+  render('phone')
+  assert.equal(helpIcons().length,5,'关闭开关说明后应返回设置面板')
+  const switchSpecs = [
+    ['自动开麦', 'autoListen'],
+    ['暂停/断线口令窗口', 'commandWindow'],
+    ['语音审批「允许」', 'voiceApproval'],
+    ['说话预览上镜', 'glassesPreview'],
+    ['流式回复上镜', 'glassesStream']
+  ]
+  for (let i = 0; i < switchSpecs.length; i++) {
+    const [label, key] = switchSpecs[i]
+    click(label)
+    render('phone')
+    assert.equal(host.mock.data.get('glassesSwitches')?.[key], false, '关闭 ' + label + ' 应持久化')
+    assert.equal(countText('已关'), i + 1)
+    assert.equal(countText('已开'), switchSpecs.length - i - 1)
+  }
+  for (let i = 0; i < switchSpecs.length; i++) {
+    const [label, key] = switchSpecs[i]
+    click(label)
+    render('phone')
+    assert.equal(host.mock.data.get('glassesSwitches')?.[key], true, '重新开启 ' + label + ' 应持久化')
+    assert.equal(countText('已开'), i + 1)
+  }
+  click('○ 手机麦')
   render('phone')
   assert.equal(host.mock.data.get('micPref'),'phone','切换默认麦克风应持久化')
-  assert.ok(find('● 手机麦（省电）') && find('○ 眼镜麦'))
+  assert.ok(find('● 手机麦') && find('○ 眼镜麦'))
   click('○ 眼镜麦')
   render('phone')
   assert.equal(host.mock.data.get('micPref'),'glasses')

@@ -15,15 +15,19 @@ import { allowAction, BUILTIN_COMMANDS, dismissMenuAction, joinWords, listenOnce
 
 export type { HostMode, HostProfile } from './profiles.ts'
 export type VoiceMode = 'rayneo' | 'hermes'
-export type PowerMode = 'handsfree' | 'ultra'
 export type MicPreference = 'glasses' | 'phone'
-export type PowerTiming = {
+export type SwitchKey =
+  | 'autoListen'
+  | 'commandWindow'
+  | 'voiceApproval'
+  | 'glassesPreview'
+  | 'glassesStream'
+export type AssistantTiming = {
   previewThrottleMs?: number
   streamMinGapMs?: number
   streamMaxWaitMs?: number
   thinkingMinDimMs?: number
   thinkingBrightGraceMs?: number
-  ultraThinkingMinDimMs?: number
   readDimMs?: number
   readMinDimMs?: number
   idleDimMs?: number
@@ -43,7 +47,8 @@ export type CommandItem = {
 const MAX_DRAFT_IMAGES = 4
 const MAX_CUSTOM_COMMANDS = 50
 const VOICE_MODE_KEY = 'voiceMode'
-const POWER_MODE_KEY = 'powerMode'
+const LEGACY_POWER_MODE_KEY = 'powerMode'
+const GLASSES_SWITCHES_KEY = 'glassesSwitches'
 const MIC_PREF_KEY = 'micPref'
 const VOICE_COMMANDS_KEY = 'voiceCommands'
 const MIN_GLASSES_OPACITY = 0.3
@@ -116,8 +121,6 @@ const steerLabels: Record<SteerState, string> = {
   uncertain: '送达未确认（未自动重发）'
 }
 
-const STALL_REMINDER_MS = 180_000
-
 type ObserveEvent =
   | { kind: 'delta'; seq: number; text: string }
   | { kind: 'prompt'; prompt: Prompt | null }
@@ -140,22 +143,13 @@ function truncateWidth(text: string, maxUnits: number): string {
   return out
 }
 
-function formatCompactProgress(base: string, waitMins: number): string {
+function formatCompactProgress(base: string): string {
   const clean = normalizeProgress(base)
-  if (waitMins > 0) {
-    return clean ? truncateWidth(clean, 26) + '\n已等待 ' + waitMins + ' 分钟' :
-      '已等待 ' + waitMins + ' 分钟，仍在处理中'
-  }
   return clean ? truncateWidth(clean, 36) : '思考中…'
 }
 
-function formatFullProgress(base: string, waitMins: number): string {
-  const clean = base.replace(/\r/g, '').trim()
-  if (waitMins > 0) {
-    return clean ? clean + '\n已等待 ' + waitMins + ' 分钟，暂无新进展' :
-      '已等待 ' + waitMins + ' 分钟，仍在处理中'
-  }
-  return clean
+function formatFullProgress(base: string): string {
+  return base.replace(/\r/g, '').trim()
 }
 
 function stripStreamedInterim(current: string, interim: string): string | null {
@@ -194,10 +188,6 @@ type Turn = {
   interimNorm: string
   activityText: string
   activityNorm: string
-  progressAt: number
-  stallTicks: number
-  stallMins: number
-  stallTimer?: Timeout
 }
 
 type ApprovalBinding = {
@@ -285,7 +275,11 @@ export class Assistant {
   readonly status = state('正在连接电脑')
   readonly source = state('眼镜麦克风')
   readonly voiceMode = state<VoiceMode>('rayneo')
-  readonly powerMode = state<PowerMode>('handsfree')
+  readonly autoListen = state(true)
+  readonly commandWindow = state(true)
+  readonly voiceApproval = state(true)
+  readonly glassesPreview = state(true)
+  readonly glassesStream = state(true)
   readonly micPref = state<MicPreference>('glasses')
   readonly commandItems = state<CommandItem>([])
   readonly hasDisabledBuiltins = state(false)
@@ -392,8 +386,8 @@ export class Assistant {
   private preloadPromise?: Promise<SavedConnections>
   private voiceModeLoaded = false
   private voiceModeSet = false
-  private powerSettingsLoaded = false
-  private powerModeSet = false
+  private settingsLoaded = false
+  private editedSwitches = new Set<SwitchKey>()
   private micPrefSet = false
   private commandsLoaded = false
   private commandsEdited = false
@@ -401,11 +395,11 @@ export class Assistant {
   private disabledBuiltins = new Set<VoiceAction>()
   private previewState: ConcurrentPreviewState = { mode: 'unknown' }
   private audioTiming?: AudioCaptureTiming
-  private powerTiming?: PowerTiming
+  private customTiming?: AssistantTiming
 
-  constructor(opts?: { audioTiming?: AudioCaptureTiming; powerTiming?: PowerTiming }) {
+  constructor(opts?: { audioTiming?: AudioCaptureTiming; timing?: AssistantTiming }) {
     this.audioTiming = opts?.audioTiming
-    this.powerTiming = opts?.powerTiming
+    this.customTiming = opts?.timing
     this.syncCommandItems()
     this.typed.subscribe(() => this.updateSend())
     this.hostInput.subscribe(() => this.syncFingerprintVisibility())
@@ -414,19 +408,18 @@ export class Assistant {
   }
 
   private timing() {
-    const t = this.powerTiming ?? {}
-    const ultra = this.powerMode.get() === 'ultra'
+    const t = this.customTiming ?? {}
     return {
       previewThrottleMs: t.previewThrottleMs ?? 600,
       streamMinGapMs: t.streamMinGapMs ?? 1800,
       streamMaxWaitMs: t.streamMaxWaitMs ?? 2800,
-      thinkingMinDimMs: ultra ? (t.ultraThinkingMinDimMs ?? 2000) : (t.thinkingMinDimMs ?? 5000),
+      thinkingMinDimMs: t.thinkingMinDimMs ?? 5000,
       thinkingBrightGraceMs: t.thinkingBrightGraceMs ?? 5000,
-      readDimMs: t.readDimMs ?? (ultra ? 8000 : 15000),
-      readMinDimMs: t.readMinDimMs ?? (ultra ? 15000 : 35000),
-      idleDimMs: t.idleDimMs ?? (ultra ? 3000 : 5000),
-      idleMinDimMs: t.idleMinDimMs ?? (ultra ? 6000 : 12000),
-      pauseCommandMs: t.pauseCommandMs ?? 10000,
+      readDimMs: t.readDimMs ?? 15000,
+      readMinDimMs: t.readMinDimMs ?? 35000,
+      idleDimMs: t.idleDimMs ?? 5000,
+      idleMinDimMs: t.idleMinDimMs ?? 12000,
+      pauseCommandMs: t.pauseCommandMs ?? 60000,
       approvalCommandMs: t.approvalCommandMs ?? 25000,
       idleDisconnectMs: t.idleDisconnectMs ?? 60000
     }
@@ -558,15 +551,38 @@ export class Assistant {
     return this.resolveCustomCommand(text) !== null || this.resolveBuiltinAction(text) !== null
   }
 
-  private async loadPowerSettings() {
-    if (this.powerSettingsLoaded) return
-    this.powerSettingsLoaded = true
-    const [savedPower, savedMic] = await Promise.all([
-      storage.get<string>(POWER_MODE_KEY).catch(() => null),
-      storage.get<string>(MIC_PREF_KEY).catch(() => null)
+  private persistSwitches() {
+    void storage.set(GLASSES_SWITCHES_KEY, {
+      version: 1,
+      autoListen: this.autoListen.get(),
+      commandWindow: this.commandWindow.get(),
+      voiceApproval: this.voiceApproval.get(),
+      glassesPreview: this.glassesPreview.get(),
+      glassesStream: this.glassesStream.get()
+    }).catch(() => {})
+  }
+
+  private async loadSettings() {
+    if (this.settingsLoaded) return
+    this.settingsLoaded = true
+    const [savedSwitches, savedMic] = await Promise.all([
+      storage.get(GLASSES_SWITCHES_KEY).catch(() => null),
+      storage.get<string>(MIC_PREF_KEY).catch(() => null),
+      storage.remove(LEGACY_POWER_MODE_KEY).catch(() => {})
     ])
-    if (!this.powerModeSet && (savedPower === 'handsfree' || savedPower === 'ultra')) {
-      this.powerMode.set(savedPower)
+    if (savedSwitches && typeof savedSwitches === 'object' && !Array.isArray(savedSwitches)) {
+      const data = savedSwitches as Record<string, unknown>
+      const apply = (key: SwitchKey, target: State<boolean>) => {
+        const value = data[key]
+        if (!this.editedSwitches.has(key) && typeof value === 'boolean') {
+          target.set(value)
+        }
+      }
+      apply('autoListen', this.autoListen)
+      apply('commandWindow', this.commandWindow)
+      apply('voiceApproval', this.voiceApproval)
+      apply('glassesPreview', this.glassesPreview)
+      apply('glassesStream', this.glassesStream)
     }
     if (!this.micPrefSet && (savedMic === 'glasses' || savedMic === 'phone')) {
       this.micPref.set(savedMic)
@@ -575,15 +591,57 @@ export class Assistant {
     }
   }
 
-  setPowerMode(mode: PowerMode) {
-    if (mode !== 'handsfree' && mode !== 'ultra') return
-    this.powerModeSet = true
-    if (this.powerMode.get() === mode) return
-    this.powerMode.set(mode)
-    void storage.set(POWER_MODE_KEY, mode).catch(() => {})
-    if (mode === 'ultra') {
+  setAutoListen(enabled: boolean) {
+    this.editedSwitches.add('autoListen')
+    if (this.autoListen.get() === enabled) return
+    this.autoListen.set(enabled)
+    this.persistSwitches()
+  }
+
+  setCommandWindow(enabled: boolean) {
+    this.editedSwitches.add('commandWindow')
+    if (this.commandWindow.get() === enabled) return
+    this.commandWindow.set(enabled)
+    this.persistSwitches()
+    if (!enabled && this.commands && !this.prompt) {
+      this.closeCommands()
+    }
+  }
+
+  setVoiceApproval(enabled: boolean) {
+    this.editedSwitches.add('voiceApproval')
+    if (this.voiceApproval.get() === enabled) return
+    this.voiceApproval.set(enabled)
+    this.persistSwitches()
+    if (!enabled) {
+      if (this.commands && this.prompt?.form === 'approval') {
+        this.closeCommands()
+      } else if (this.prompt?.form === 'approval' && this.visible) {
+        this.updateApprovalHints()
+      }
+    } else if (this.turn && this.prompt && !this.commands && this.canVoiceApproveTurn(this.turn, this.prompt)) {
+      this.watchApproval(this.turn, this.prompt)
+    } else if (this.prompt?.form === 'approval' && this.visible) {
+      this.updateApprovalHints()
+    }
+  }
+
+  setGlassesPreview(enabled: boolean) {
+    this.editedSwitches.add('glassesPreview')
+    if (this.glassesPreview.get() === enabled) return
+    this.glassesPreview.set(enabled)
+    this.persistSwitches()
+    if (!enabled) {
       this.clearGlassesPreviewTimer()
-      if (this.commands) this.closeCommands()
+    }
+  }
+
+  setGlassesStream(enabled: boolean) {
+    this.editedSwitches.add('glassesStream')
+    if (this.glassesStream.get() === enabled) return
+    this.glassesStream.set(enabled)
+    this.persistSwitches()
+    if (!enabled) {
       if (this.turn?.glassesTimer !== undefined) {
         timers.clearTimeout(this.turn.glassesTimer)
         this.turn.glassesTimer = undefined
@@ -591,7 +649,6 @@ export class Assistant {
     } else if (this.turn && this.phase === 'active' && this.visible && this.turn.text !== this.turn.glassesText) {
       this.flushGlasses(this.turn)
     }
-    this.scheduleDisplayPower(false)
   }
 
   setMicPref(pref: MicPreference) {
@@ -617,7 +674,7 @@ export class Assistant {
       this.runInsertLoop(turn, controller)
     } else if (this.commands) {
       this.closeCommands()
-      if (this.phase === 'paused' && this.visible && this.powerMode.get() === 'handsfree') {
+      if (this.phase === 'paused' && this.visible && this.commandWindow.get()) {
         this.watchCommands(this.timing().pauseCommandMs, true)
       }
     }
@@ -653,7 +710,7 @@ export class Assistant {
       this.runInsertLoop(turn, controller)
     } else if (this.commands && !this.prompt) {
       this.closeCommands()
-      if (this.visible && this.phase === 'paused' && this.powerMode.get() === 'handsfree') {
+      if (this.visible && this.phase === 'paused' && this.commandWindow.get()) {
         this.watchCommands(this.timing().pauseCommandMs, true)
       }
     }
@@ -976,7 +1033,7 @@ export class Assistant {
       loadConnections(),
       this.loadVoiceMode(),
       this.loadVoiceCommands(),
-      this.loadPowerSettings()
+      this.loadSettings()
     ]).then(([saved]) => {
       if (this.epoch === 0) {
         this.preloadedConnections = saved
@@ -1008,7 +1065,7 @@ export class Assistant {
         loadConnections(),
         this.loadVoiceMode(),
         this.loadVoiceCommands(),
-        this.loadPowerSettings()
+        this.loadSettings()
       ])
       if (epoch !== this.epoch) return
       saved = loaded
@@ -1198,7 +1255,7 @@ export class Assistant {
         void cleanupTempRecordings()
       }
       if (this.turn) void this.drive(this.turn)
-      else if (this.powerMode.get() === 'ultra') this.pause('待机 · 按旋钮说话')
+      else if (!this.autoListen.get()) this.pause('待机 · 按旋钮说话')
       else this.resume()
     } catch (e) {
       if (epoch === this.epoch) this.networkError(e, target)
@@ -1414,11 +1471,12 @@ export class Assistant {
       this.closeMenu()
       this.suspend()
     } else {
-      if (this.turn && this.phase === 'active' && this.powerMode.get() === 'handsfree') {
+      if (this.turn && this.phase === 'active' && this.glassesStream.get()) {
         this.turn.glassesText = this.turn.text
       }
-      if (this.phase === 'waiting' && this.auto && this.powerMode.get() === 'handsfree') {
-        this.resume()
+      if (this.phase === 'waiting') {
+        if (this.auto && this.autoListen.get()) this.resume()
+        else this.pause('待机 · 按旋钮说话')
       } else {
         this.glassesDirty = false
         this.paint(false, { wakeDisplay: true })
@@ -1538,7 +1596,7 @@ export class Assistant {
       this.glassesDirty = true
       return
     }
-    if (keepPage || this.powerMode.get() === 'ultra') return
+    if (keepPage || !this.glassesPreview.get()) return
     const delay = this.timing().previewThrottleMs
     const now = Date.now()
     if (delay <= 0 || now - this.lastGlassesPreviewAt >= delay) {
@@ -2068,7 +2126,7 @@ export class Assistant {
     switch (action) {
       case 'pause':
         if (this.phase === 'record') {
-          if (this.powerMode.get() === 'ultra') {
+          if (!this.commandWindow.get()) {
             this.pause('已暂停')
           } else {
             this.pause('已暂停 · 仅听口令')
@@ -2203,8 +2261,7 @@ export class Assistant {
       controller:new AbortController(), seq:-1, text:'', glassesText:'', lastGlassesFlushAt:0, stopping:false, exit:false,
       handledPrompts:new Set(),
       steers: [], steerClosed: false, steerUncertain: false, steerDone: false,
-      interimText: '', interimNorm: '', activityText: '', activityNorm: '',
-      progressAt: Date.now(), stallTicks: 0, stallMins: 0
+      interimText: '', interimNorm: '', activityText: '', activityNorm: ''
     }
     this.syncSteers()
     void this.drive(this.turn)
@@ -2399,36 +2456,6 @@ export class Assistant {
     }
   }
 
-  private clearStallTimer(turn: Turn) {
-    timers.clearTimeout(turn.stallTimer)
-    turn.stallTimer = undefined
-  }
-
-  private resetProgressClock(turn: Turn, schedule = true) {
-    this.clearStallTimer(turn)
-    turn.progressAt = Date.now()
-    turn.stallTicks = 0
-    turn.stallMins = 0
-    if (schedule) this.scheduleStallTimer(turn)
-  }
-
-  private scheduleStallTimer(turn: Turn) {
-    this.clearStallTimer(turn)
-    if (this.turn !== turn || this.phase !== 'active' || turn.stopping || turn.exit ||
-        turn.recovering || this.prompt) return
-    turn.stallTimer = timers.setTimeout(() => {
-      turn.stallTimer = undefined
-      if (this.turn !== turn || this.phase !== 'active' || turn.stopping || turn.exit ||
-          turn.recovering || this.prompt) return
-      turn.stallTicks++
-      const elapsed = Math.max(Date.now() - turn.progressAt, turn.stallTicks * STALL_REMINDER_MS)
-      turn.stallMins = Math.max(1, Math.floor(elapsed / 60000))
-      this.syncProgress()
-      this.paint()
-      this.scheduleStallTimer(turn)
-    }, STALL_REMINDER_MS)
-  }
-
   private syncProgress() {
     const turn = this.turn
     if (!turn || this.phase !== 'active' || turn.stopping || turn.exit || turn.recovering || this.prompt) {
@@ -2437,8 +2464,8 @@ export class Assistant {
       return
     }
     const base = turn.interimText || turn.activityText
-    this.progress.set(formatFullProgress(base, turn.stallMins))
-    this.compactText.set(formatCompactProgress(base, turn.stallMins))
+    this.progress.set(formatFullProgress(base))
+    this.compactText.set(formatCompactProgress(base))
   }
 
   private async drive(turn: Turn) {
@@ -2447,7 +2474,6 @@ export class Assistant {
     turn.recovering = false
     this.thinkingBright = false
     this.set('active', turn.draftImages.length && !turn.receipt ? '正在上传图片' : 'Hermes 正在思考')
-    this.resetProgressClock(turn)
     this.syncProgress()
     for (let retry=0; this.turn === turn && !controller.signal.aborted; retry++) {
       try {
@@ -2487,12 +2513,6 @@ export class Assistant {
             const wasInserting = !!this.insertController
             if (event.prompt && wasInserting) this.closeInsert()
             this.showPrompt(event.prompt)
-            if (event.prompt) {
-              this.clearStallTimer(turn)
-              turn.stallMins = 0
-            } else {
-              this.resetProgressClock(turn)
-            }
             this.syncProgress()
             if (!event.prompt && this.commands) this.closeCommands()
             this.set('active', event.prompt ? '请在手机上处理' : turn.text ? '正在回答' : 'Hermes 正在思考')
@@ -2507,7 +2527,6 @@ export class Assistant {
           turn.seq = event.seq
           if (turn.recovering) {
             turn.recovering = false
-            this.scheduleStallTimer(turn)
           }
           if (event.kind === 'interim') {
             if (event.alreadyStreamed) {
@@ -2532,7 +2551,6 @@ export class Assistant {
             if (norm && norm !== turn.interimNorm) {
               turn.interimText = trimmed
               turn.interimNorm = norm
-              this.resetProgressClock(turn)
             }
             this.syncProgress()
             this.paint()
@@ -2545,14 +2563,12 @@ export class Assistant {
             if (norm !== turn.activityNorm) {
               turn.activityText = trimmed
               turn.activityNorm = norm
-              this.resetProgressClock(turn)
               this.syncProgress()
               this.paint()
             }
             return
           }
           turn.text += event.text
-          if (event.text.trim()) this.resetProgressClock(turn)
           if (batchReady(turn.text.slice(this.answer.get().length))) this.flush(turn)
           else turn.timer ??= timers.setTimeout(() => this.flush(turn), 650)
           this.scheduleGlassesStream(turn)
@@ -2612,15 +2628,13 @@ export class Assistant {
         }
         this.syncSteers()
         this.paint(false, { wakeDisplay: true })
-        if (this.powerMode.get() === 'ultra') this.pause('已完成 · 按旋钮继续')
+        if (!this.autoListen.get()) this.pause('已完成 · 按旋钮继续')
         else this.resume()
         return
       } catch (error) {
         if (this.turn !== turn || controller.signal.aborted) return
         timers.clearTimeout(turn.timer)
         turn.timer = undefined
-        this.clearStallTimer(turn)
-        turn.stallMins = 0
         timers.clearTimeout(turn.glassesTimer)
         turn.glassesTimer = undefined
         if (turn.stopping) {
@@ -2685,7 +2699,6 @@ export class Assistant {
       turn.interimNorm = ''
       turn.activityText = ''
       turn.activityNorm = ''
-      turn.stallMins = 0
       this.syncProgress()
     }
     this.answer.set(turn.text)
@@ -2698,7 +2711,7 @@ export class Assistant {
       this.glassesDirty = true
       return
     }
-    if (this.powerMode.get() === 'ultra') return
+    if (!this.glassesStream.get()) return
     // 用户正在往前翻阅旧页时，不因尾部流式新字频繁唤醒 BLE。
     if (this.answerPage !== undefined) return
     const chunk = turn.text.slice(turn.glassesText.length)
@@ -2748,7 +2761,7 @@ export class Assistant {
 
   private canVoiceApproveTurn(turn: Turn, prompt: Prompt): boolean {
     return this.phase === 'active' && this.turn === turn && turn.voice && this.auto && !turn.stopping && !!turn.receipt &&
-      this.visible && this.mic === 'glasses' && this.powerMode.get() === 'handsfree' && !this.responding.get() &&
+      this.visible && this.mic === 'glasses' && this.voiceApproval.get() && !this.responding.get() &&
       this.isApprovablePrompt(prompt) && !turn.handledPrompts.has(promptKey(prompt)) &&
       this.displayed === prompt.text
   }
@@ -2795,7 +2808,6 @@ export class Assistant {
       turn.handledPrompts.add(promptKey(prompt))
       if (this.prompt === prompt && this.phase === 'active') {
         this.showPrompt(null)
-        this.resetProgressClock(turn)
         this.syncProgress()
         this.closeCommands()
         this.set('active','Hermes 正在处理')
@@ -2825,8 +2837,6 @@ export class Assistant {
     if (!turn || turn.stopping) return
     turn.stopping = true
     turn.exit = exit
-    this.clearStallTimer(turn)
-    turn.stallMins = 0
     this.syncProgress()
     this.followUps = []
     this.auto = false
@@ -2874,7 +2884,6 @@ export class Assistant {
     this.closeCommands()
     if (this.turn) {
       timers.clearTimeout(this.turn.timer)
-      this.clearStallTimer(this.turn)
       timers.clearTimeout(this.turn.glassesTimer)
       this.turn.controller.abort()
       this.turn = undefined
@@ -2958,10 +2967,9 @@ export class Assistant {
     this.closed.set(phase === 'closed')
     this.status.set(status)
     if (phase !== 'active') {
-      if (this.turn) this.clearStallTimer(this.turn)
       this.syncProgress()
     }
-    if (lostConnection && this.powerMode.get() === 'handsfree') {
+    if (lostConnection && this.commandWindow.get()) {
       this.watchCommands(this.timing().pauseCommandMs)
     }
     this.updateSend()
@@ -3053,7 +3061,7 @@ export class Assistant {
 
   page(step: number) {
     if (this.turn && this.phase === 'active' && this.visible &&
-        this.powerMode.get() === 'handsfree' && this.turn.text !== this.turn.glassesText) {
+        this.glassesStream.get() && this.turn.text !== this.turn.glassesText) {
       timers.clearTimeout(this.turn.glassesTimer)
       this.turn.glassesTimer = undefined
       this.turn.glassesText = this.turn.text

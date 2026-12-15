@@ -1,9 +1,9 @@
 {
   "package": "com.suixin.hermes",
-  "version": "1.0.0+1",
+  "version": "1.0.1+1",
   "name": "@string/app_name",
   "lang": "system",
-  "icon": "res/app_icon.svg",
+  "icon": "res/app_icon.png",
   "permissions": ["microphone", "photos", "camera"],
   "networkHosts": ["your-mac.tailnet.ts.net"],
   "scenes": {
