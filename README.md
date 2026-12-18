@@ -79,6 +79,20 @@ rayneo-hermes/
 
 ## 快速开始
 
+### 0. 让 AI 自动部署本机中转（可选）
+
+使用带终端能力的 AI 助手（Claude Code、Codex、Cursor 等）时，可直接复制以下提示词：
+
+```text
+请根据 https://github.com/KeepDreamHCQ/reyneo-io-plugin-hermes.git（若已在仓库内直接使用当前目录）在本机部署并启动 RayNeo iO · Hermes 助手的中转服务。先阅读 README.md 和 mac/ 下的脚本，按以下要求执行：
+
+1. 检查环境：仅原生支持 macOS（非 macOS 请先停下说明并询问是否适配）；确认 Node.js >= 24.11.0、Hermes 网关正在运行；若 ~/.hermes/.env 权限过宽先改为 600。
+2. 准备目录：如未克隆，请克隆到固定目录（如 ~/rayneo-hermes，勿放临时目录，LaunchAgent 会直接引用 mac/server.mjs）；仅部署中转无需 npm ci。
+3. 启动服务：默认使用局域网/Tailscale IP 直连 WSS，运行 npm run start:lan（保持 RAYNEO_WSS_LAN_ONLY=1）；除非我明确要求，不要切到 443 域名模式。
+4. 冲突与安全：遇端口（8642/8787/8788）、.env 配置、Hermes 网关忙碌或已有启动项冲突时，先停下问我，不要强杀进程或覆盖配置；严禁输出 ~/.hermes/.env、API_SERVER_KEY、lan-key.pem 或令牌，严禁开启 Tailscale Funnel。
+5. 验收输出：确认 com.suixin.hermes.bridge 正常运行、8788 端口已监听且 ~/Library/Application Support/RayNeoHermes/error.log 无报错后，运行 npm run info:lan，把部署路径、局域网/Tailscale 地址、64 位证书指纹、快捷粘贴串（IP:8788#指纹）及查看/停止命令发给我。
+```
+
 ### 1. 安装依赖与获取 RPK
 
 方式一：直接从本仓库的 **GitHub Releases** 下载已打包好的 `rayneo-hermes.rpk`（适合方式 A 局域网 / Tailscale IP 直连，免重打包）。
