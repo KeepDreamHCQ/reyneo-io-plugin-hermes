@@ -3,7 +3,9 @@ import { mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 
-export const dataDir = join(homedir(), 'Library/Application Support/RayNeoHermes')
+export const dataDir = process.platform === 'darwin'
+  ? join(homedir(), 'Library/Application Support/RayNeoHermes')
+  : join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'RayNeoHermes')
 export const digest = value => createHash('sha256').update(value).digest('hex')
 export function matches(a, b) {
   return typeof a === 'string' && typeof b === 'string' &&

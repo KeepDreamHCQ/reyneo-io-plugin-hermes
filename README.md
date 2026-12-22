@@ -43,9 +43,12 @@ rayneo-hermes/
 │   ├── audio.ts             # 本地 VAD 录音与直传 Hermes STT 采集
 │   ├── display.ts           # 眼镜分页与低频批量刷屏策略
 │   └── session.ts           # 共享 Assistant 实例
-├── mac/                     # macOS 本机中转服务（零第三方运行时依赖）
+├── mac/                     # 本机中转服务（零第三方运行时依赖，qrcode 仅用于打印二维码）
 │   ├── server.mjs           # 常驻服务入口（默认仅 Tailscale 回环，显式开关启用 LAN WSS）
-│   ├── manage.mjs           # LaunchAgent 安装/启停、Tailscale Serve、配对与二维码输出
+│   ├── manage.mjs           # 平台分发：darwin 走 manage-macos.mjs，其余走 manage-linux.mjs
+│   ├── manage-macos.mjs     # macOS：LaunchAgent 安装/启停、Tailscale Serve、配对与二维码输出
+│   ├── manage-linux.mjs     # Linux：systemd --user 单元安装/启停与连接信息输出
+│   ├── manage-shared.mjs    # 两个平台共用：证书指纹探针、连接信息与二维码 payload
 │   ├── bridge.mjs           # HTTP / WSS 路由、SSE 代理、Steer 与事件游标
 │   ├── hermes.mjs           # 本机 Hermes Runs API 检查与 ~/.hermes/.env 初始化
 │   ├── access.mjs           # 设备绑定、令牌签发与摘要校验
@@ -56,6 +59,8 @@ rayneo-hermes/
 │   └── ws.mjs               # 纯 Node RFC 6455 WebSocket 服务端实现
 ├── res/                     # 图标与中英文字符串资源
 ├── test/                    # 单元、模拟宿主、打包产物与联调测试
+├── scripts/                 # Linux 依赖安装脚本（Pillow / faster-whisper + 模型）
+├── stt/                     # Hermes HERMES_LOCAL_STT_COMMAND 用的转写脚本（Linux 可选）
 ├── 启动局域网直连.command     # 双击启动：局域网 / Tailscale IP 直连 WSS（推荐）
 ├── 启动.command              # 双击启动：Tailscale Serve 443 私网 HTTPS 模式
 ├── 配对.command              # 双击运行：Tailscale 模式下绑定目标 Android 手机
@@ -66,8 +71,8 @@ rayneo-hermes/
 
 ## 环境要求
 
-- **Mac 中转端**
-  - macOS（依赖 `launchctl`、`openssl`、`sips`）
+- **中转端（macOS / Linux）**
+  - macOS（依赖 `launchctl`、`openssl`、`sips`）或 Linux（依赖 `systemd --user`、`openssl`、`ss`，图片转码用 Pillow）
   - Node.js `>= 24.11.0`
   - 已安装并运行 [Hermes Agent](https://hermesagent.com/docs/user-guide/features/api-server)（CLI 默认位于 `~/.local/bin/hermes`，网关处于运行状态）
   - 如使用方式 B（Tailscale Serve 443 HTTPS），需安装 macOS 独立版 Tailscale（系统扩展）与 `/usr/local/bin/tailscale`
@@ -86,11 +91,11 @@ rayneo-hermes/
 ```text
 请根据 https://github.com/KeepDreamHCQ/reyneo-io-plugin-hermes.git（若已在仓库内直接使用当前目录）在本机部署并启动 RayNeo iO · Hermes 助手的中转服务。先阅读 README.md 和 mac/ 下的脚本，按以下要求执行：
 
-1. 检查环境：仅原生支持 macOS（非 macOS 请先停下说明并询问是否适配）；确认 Node.js >= 24.11.0、Hermes 网关正在运行；若 ~/.hermes/.env 权限过宽先改为 600。
+1. 检查环境：macOS 走 LaunchAgent（launchctl/sips），Linux 走 systemd --user + Pillow（非两者请先停下说明并询问是否适配）；确认 Node.js >= 24.11.0、Hermes 网关正在运行；若 ~/.hermes/.env 权限过宽先改为 600。
 2. 准备目录：如未克隆，请克隆到固定目录（如 ~/rayneo-hermes，勿放临时目录，LaunchAgent 会直接引用 mac/server.mjs）；仅部署中转无需 npm ci。
 3. 启动服务：默认使用局域网/Tailscale IP 直连 WSS，运行 npm run start:lan（保持 RAYNEO_WSS_LAN_ONLY=1）；除非我明确要求，不要切到 443 域名模式。
 4. 冲突与安全：遇端口（8642/8787/8788）、.env 配置、Hermes 网关忙碌或已有启动项冲突时，先停下问我，不要强杀进程或覆盖配置；严禁输出 ~/.hermes/.env、API_SERVER_KEY、lan-key.pem 或令牌，严禁开启 Tailscale Funnel。
-5. 验收输出：确认 com.suixin.hermes.bridge 正常运行、8788 端口已监听且 ~/Library/Application Support/RayNeoHermes/error.log 无报错后，运行 npm run info:lan，把部署路径、局域网/Tailscale 地址、64 位证书指纹、快捷粘贴串（IP:8788#指纹）及查看/停止命令发给我。
+5. 验收输出：确认中转服务正常运行（macOS 看 `com.suixin.hermes.bridge`，Linux 看 `systemctl --user status rayneo-hermes-bridge`）、8788 端口已监听、数据目录下的 `error.log` 无报错后，运行 npm run info:lan，把部署路径、局域网/Tailscale 地址、64 位证书指纹、快捷粘贴串（IP:8788#指纹）及查看/停止命令发给我。
 ```
 
 ### 1. 安装依赖与获取 RPK
@@ -151,6 +156,34 @@ npm run stop
 ```
 
 该命令会卸载本项目的 LaunchAgent 并关闭本项目占用的 Tailscale Serve 443 路由，不会停止原有的 Hermes 网关。
+
+---
+
+### Linux 部署（systemd --user）
+
+Linux 上只支持**方式 A 局域网 / Tailscale IP 直连 WSS**（`manage.mjs` 会按平台分发到 `mac/manage-linux.mjs`），不需要 Tailscale Serve 与 `.command` 脚本。
+
+```sh
+git clone https://github.com/KeepDreamHCQ/reyneo-io-plugin-hermes.git ~/rayneo-hermes
+cd ~/rayneo-hermes
+npm ci
+
+# 可选：图片转码（HEIC→JPEG）与 Hermes 本地 STT
+bash scripts/setup-linux-deps.sh images   # Pillow + pillow-heif -> .pydeps
+bash scripts/setup-linux-deps.sh stt      # faster-whisper + small 模型 -> .stt-venv / stt/models
+
+npm run start:lan        # 写入 ~/.config/systemd/user/rayneo-hermes-bridge.service 并启动
+npm run info:lan         # 查看服务状态、地址、指纹与二维码（图片存 ~/.local/share/RayNeoHermes/pair-qr.png）
+npm run stop             # 停止并禁用该单元，不影响 hermes-gateway
+```
+
+与 macOS 的差异：
+
+- 服务由 systemd 用户单元 `rayneo-hermes-bridge.service` 常驻（`Restart=always`）。需要 `loginctl enable-linger` 才能在未登录时保持运行。
+- Hermes 网关被视为**外部服务**：`ensureHermes()` 只校验 Runs API 可达（端口从 `~/.hermes/.env` 的 `API_SERVER_PORT` 读取，默认 8642），不会改写 `.env`、也不会重启网关。
+- 数据目录为 `$XDG_DATA_HOME/RayNeoHermes`（默认 `~/.local/share/RayNeoHermes`），日志是其中的 `error.log`。
+- 图片转码走 `.pydeps` 里的 Pillow + pillow-heif（`sips` 是 macOS 专有）。
+- 语音口令依赖 Hermes 侧的 STT：`scripts/setup-linux-deps.sh stt` 会打印一行 `HERMES_LOCAL_STT_COMMAND=`，加进 `~/.hermes/.env` 即可让 Hermes 用本地 faster-whisper 转写。
 
 ---
 

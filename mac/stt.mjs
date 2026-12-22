@@ -80,7 +80,13 @@ function makeSttError(status, message) {
   return err
 }
 
-export function resolveHermesRuntime(hermesBin = join(homedir(), '.local/bin/hermes')) {
+export function defaultHermesBin() {
+  const managed = join(homedir(), '.hermes/hermes-agent/.hermes/bin/hermes')
+  if (existsSync(managed)) return managed
+  return join(homedir(), '.local/bin/hermes')
+}
+
+export function resolveHermesRuntime(hermesBin = defaultHermesBin()) {
   let current = hermesBin
   for (let hop = 0; hop < 4; hop++) {
     if (!existsSync(current)) return null
@@ -120,6 +126,19 @@ const WORKER_SCRIPT = [
   'if not os.environ.get("HERMES_HOME"):',
   '    from hermes_constants import get_default_hermes_root',
   '    os.environ["HERMES_HOME"] = str(get_default_hermes_root())',
+  'if not os.environ.get("HERMES_LOCAL_STT_COMMAND"):',
+  '    _envp = os.path.join(os.environ.get("HERMES_HOME") or os.path.expanduser("~/.hermes"), ".env")',
+  '    try:',
+  '        for _line in open(_envp, encoding="utf-8", errors="replace"):',
+  '            _line = _line.strip()',
+  '            if _line.startswith("HERMES_LOCAL_STT_COMMAND="):',
+  '                _val = _line.split("=", 1)[1].strip()',
+  '                if len(_val) >= 2 and _val[0] == _val[-1] and _val[0] in (chr(34), chr(39)):',
+  '                    _val = _val[1:-1]',
+  '                os.environ["HERMES_LOCAL_STT_COMMAND"] = _val',
+  '                break',
+  '    except OSError:',
+  '        pass',
   'from speech.transcription import transcriber as _tr',
   '_orig_load = _tr._load_stt_config',
   '_DEFAULT_ZH_PROMPT = "以下是普通话简体中文语音，可能夹杂英文。常见口令：发送、发送消息、暂停、继续、上一页、下一页、清空草稿、结束、打开选项、插入对话、允许、over over。"',
@@ -177,7 +196,7 @@ const WORKER_SCRIPT = [
 ].join('\n')
 
 export function createHermesTranscriber({
-  hermesBin = join(homedir(), '.local/bin/hermes'),
+  hermesBin = defaultHermesBin(),
   timeoutMs = 45000
 } = {}) {
   let child = null

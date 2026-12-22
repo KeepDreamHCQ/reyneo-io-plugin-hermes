@@ -5,6 +5,7 @@ import { isIP } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 
 export const MAX_UPLOAD_BYTES = 16 * 1024 * 1024
 export const MAX_INBOUND_IMAGES = 4
@@ -79,17 +80,56 @@ export function imageDimensions(buf, mime) {
   return null
 }
 
+const CONVERT_SCRIPT = [
+  'import sys',
+  'from PIL import Image, ImageOps',
+  'try:',
+  '    import pillow_heif',
+  '    pillow_heif.register_heif_opener()',
+  'except Exception:',
+  '    pass',
+  'src, dst, max_dim, quality = sys.argv[1], sys.argv[2], int(sys.argv[3] or 0), int(sys.argv[4] or 82)',
+  'im = Image.open(src)',
+  'im = ImageOps.exif_transpose(im)',
+  'if max_dim and max(im.size) > max_dim:',
+  '    im.thumbnail((max_dim, max_dim))',
+  'if im.mode in ("RGBA", "LA", "P"):',
+  '    bg = Image.new("RGB", im.size, (255, 255, 255))',
+  '    rgba = im.convert("RGBA")',
+  '    bg.paste(rgba, mask=rgba.split()[-1])',
+  '    im = bg',
+  'elif im.mode != "RGB":',
+  '    im = im.convert("RGB")',
+  'im.save(dst, "JPEG", quality=quality, optimize=True)',
+  ''
+].join('\n')
+
+// macOS 用系统 sips；其他平台用 Pillow（含 pillow-heif，支持 HEIC）转码为 JPEG。
 function sipsConvert(buf, ext, { maxDim, quality }) {
   const dir = mkdtempSync(join(tmpdir(), 'rayneo-img-'))
   try {
     const src = join(dir, 'in' + (ext || '.img'))
     const dst = join(dir, 'out.jpg')
     writeFileSync(src, buf, { mode: 0o600 })
-    const args = ['-s', 'format', 'jpeg', '-s', 'formatOptions', String(quality)]
-    if (maxDim) args.push('-Z', String(maxDim))
-    args.push(src, '--out', dst)
-    const res = spawnSync('/usr/bin/sips', args, { stdio: 'ignore', timeout: 15000 })
-    if (res.status !== 0) return null
+    if (process.platform === 'darwin') {
+      const args = ['-s', 'format', 'jpeg', '-s', 'formatOptions', String(quality)]
+      if (maxDim) args.push('-Z', String(maxDim))
+      args.push(src, '--out', dst)
+      const res = spawnSync('/usr/bin/sips', args, { stdio: 'ignore', timeout: 15000 })
+      if (res.status !== 0) return null
+    } else {
+      const script = join(dir, 'convert.py')
+      writeFileSync(script, CONVERT_SCRIPT, { mode: 0o600 })
+      const pydeps = fileURLToPath(new URL('../.pydeps', import.meta.url))
+      const env = { ...process.env }
+      delete env.PYTHONHOME
+      env.PYTHONPATH = pydeps
+      const python = process.env.RAYNEO_PYTHON || '/usr/bin/python3'
+      const res = spawnSync(python, [script, src, dst, String(maxDim || 0), String(quality || 82)], {
+        stdio: 'ignore', timeout: 20000, env
+      })
+      if (res.status !== 0) return null
+    }
     const out = readFileSync(dst)
     const info = sniffImage(out)
     return info ? { data: out, mime: info.mime } : null

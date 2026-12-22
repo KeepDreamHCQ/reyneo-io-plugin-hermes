@@ -11,3 +11,9 @@ build/
 .env
 .env.*
 安装二维码.png
+
+# Linux 本机依赖（体积大，用 scripts/setup-linux-deps.sh 重建）
+.pydeps/
+.stt-venv/
+stt/models/
+deliver/
