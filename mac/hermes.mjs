@@ -8,7 +8,14 @@ import { setTimeout as wait } from 'node:timers/promises'
 
 const home = join(homedir(), '.hermes')
 const file = join(home, '.env')
-export const api = 'http://127.0.0.1:8642/v1'
+function configuredPort() {
+  try {
+    const env = parseEnv(readFileSync(file, 'utf8'))
+    const port = Number(env.API_SERVER_PORT)
+    return Number.isInteger(port) && port > 0 && port < 65536 ? port : 8642
+  } catch { return 8642 }
+}
+export const api = 'http://127.0.0.1:' + configuredPort() + '/v1'
 
 export function apiSettings(previous) {
   const env = parseEnv(previous)
@@ -43,6 +50,11 @@ export async function isReady(key) {
 
 export async function ensureHermes() {
   if (statSync(file).mode & 0o077) throw new Error('请先将 ~/.hermes/.env 权限设为 600')
+  if (process.platform !== 'darwin') {
+    // Linux：Hermes 网关由 systemd 管理，本服务只校验 Runs API 可达，不写入 .env、不重启网关。
+    if (await isReady(getKey())) return
+    throw new Error('Hermes Runs API 未就绪：确认 hermes-gateway 正在运行且 API 监听在 ' + api)
+  }
   const before = readFileSync(file, 'utf8')
   const after = apiSettings(before)
   if (before === after && await isReady(getKey())) return

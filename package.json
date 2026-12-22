@@ -28,5 +28,8 @@
   },
   "devDependencies": {
     "@rayneo/rapp-pack": "1.0.0"
+  },
+  "dependencies": {
+    "qrcode": "^1.5.4"
   }
 }
